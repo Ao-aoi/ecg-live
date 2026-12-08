@@ -1,0 +1,79 @@
+name: live-exe
+# 解析部(20260901_viewer.py)は非公開リポジトリ ecg_test から取り込む(Secret ECG_TEST_TOKEN が必要)。
+# kokolog リアルタイムモニタ(live_app.py)を Windows 用の単体exeにする。Pythonが入っていないPCでも動く。
+#  - pyinstaller: 1ファイルexe(ビルドが速い。まずこちらを使う)
+#  - nuitka     : 1ファイルexe(ビルドに約1時間。起動が速い場合がある)
+on:
+  push:
+    paths: ['build_shims/**', 'live_app.py', 'live_core.py', 'live_ble.py', 'pc_icon.ico', 'live-requirements.txt', '.github/workflows/live-exe.yml']
+  workflow_dispatch:
+jobs:
+  pyinstaller:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 解析部を非公開リポジトリから取り込む
+        uses: actions/checkout@v4
+        with:
+          repository: Ao-aoi/ecg_test
+          ref: main
+          token: ${{ secrets.ECG_TEST_TOKEN }}
+          path: private_src
+          sparse-checkout: 20260901_viewer.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 必要なものを入れる
+        run: pip install -r live-requirements.txt pyinstaller
+      - name: 解析部を無改変でコピー(import用の名前にするだけ)
+        run: |
+          Copy-Item private_src\20260901_viewer.py viewer_core.py
+          Copy-Item -Recurse build_shims\distutils distutils
+      - name: exeを作る(onefile)
+        run: |
+          pyinstaller --noconfirm --onefile --windowed --name kokolog_live --icon pc_icon.ico --hidden-import viewer_core --hidden-import live_core --hidden-import live_ble --hidden-import distutils --hidden-import distutils.version --collect-all bleak --collect-all japanize_matplotlib --collect-submodules winrt --collect-submodules matplotlib.backends live_app.py
+      - name: 動作確認(解析・画面部品・Bluetooth部品の読み込み)
+        run: |
+          $p = Start-Process -FilePath dist\kokolog_live.exe -ArgumentList '--selftest','--selftest-out','selftest.txt' -Wait -PassThru
+          if (Test-Path selftest.txt) { Get-Content selftest.txt } else { Write-Host "selftest.txt が作られませんでした(起動に失敗)" }
+          if ($p.ExitCode -ne 0) { throw "selftest failed (exit $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kokolog-live-pyinstaller-windows
+          path: dist/kokolog_live.exe
+
+  nuitka:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: 解析部を非公開リポジトリから取り込む
+        uses: actions/checkout@v4
+        with:
+          repository: Ao-aoi/ecg_test
+          ref: main
+          token: ${{ secrets.ECG_TEST_TOKEN }}
+          path: private_src
+          sparse-checkout: 20260901_viewer.py
+          sparse-checkout-cone-mode: false
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: 必要なものを入れる
+        run: pip install -r live-requirements.txt nuitka
+      - name: 解析部を無改変でコピー(import用の名前にするだけ)
+        run: |
+          Copy-Item private_src\20260901_viewer.py viewer_core.py
+          Copy-Item -Recurse build_shims\distutils distutils
+      - name: exeを作る(onefile。展開先を固定して2回目以降を速くする)
+        run: |
+          python -m nuitka --onefile --onefile-tempdir-spec="{CACHE_DIR}/kokolog_live/{VERSION}" --assume-yes-for-downloads --enable-plugin=tk-inter --include-module=viewer_core --include-package=distutils --include-module=live_core --include-module=live_ble --include-package=bleak --include-package=winrt --include-package-data=japanize_matplotlib --windows-console-mode=disable --windows-icon-from-ico=pc_icon.ico --product-name=kokolog_live --product-version=1.0.0 --file-version=1.0.0 --output-filename=kokolog_live.exe --output-dir=dist live_app.py
+      - name: 動作確認
+        run: |
+          $p = Start-Process -FilePath dist\kokolog_live.exe -ArgumentList '--selftest','--selftest-out','selftest.txt' -Wait -PassThru
+          if (Test-Path selftest.txt) { Get-Content selftest.txt } else { Write-Host "selftest.txt が作られませんでした(起動に失敗)" }
+          if ($p.ExitCode -ne 0) { throw "selftest failed (exit $($p.ExitCode))" }
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kokolog-live-nuitka-windows
+          path: dist/kokolog_live.exe
